@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "968976727972",
+    "project_id": "athletiq-ad468",
+    "storage_bucket": "athletiq-ad468.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:968976727972:android:c00e9152b6f491be35cb31",
+        "android_client_info": {
+          "package_name": "com.athletiq.athletiq"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAlXE2vkNcySFco-fIi48PkI_nv5LQCPbM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
