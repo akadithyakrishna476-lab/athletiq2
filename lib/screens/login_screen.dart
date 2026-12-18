@@ -6,8 +6,6 @@ import '../services/auth_service.dart';
 import '../services/firestore_service.dart';
 import '../theme/app_colors.dart';
 import 'dashboard_screen.dart';
-import 'onboarding/onboarding_flow_screen.dart';
-import 'onboarding/onboarding_welcome_screen.dart';
 import 'register_screen.dart';
 
 /// Welcome and login screen for AthletiQ.
@@ -115,30 +113,15 @@ class _LoginScreenState extends State<LoginScreen> {
       fallbackEmail: _authService.currentUserEmail ?? email,
     );
 
-    final Widget destination;
-    if (onboardingData.isCompleted) {
-      destination = DashboardScreen(
-        athleteData: onboardingData,
-        authService: _authService,
-        firestoreService: _firestoreService,
-      );
-    } else if (onboardingData.hasStartedOnboarding) {
-      destination = OnboardingFlowScreen(
-        initialData: onboardingData,
-        initialStep: onboardingData.resumeStepIndex,
-        authService: _authService,
-        firestoreService: _firestoreService,
-      );
-    } else {
-      destination = OnboardingWelcomeScreen(
-        initialData: onboardingData,
-        authService: _authService,
-        firestoreService: _firestoreService,
-      );
-    }
-
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute<void>(builder: (_) => destination),
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute<void>(
+        builder: (_) => DashboardScreen(
+          athleteData: onboardingData,
+          authService: _authService,
+          firestoreService: _firestoreService,
+        ),
+      ),
+      (_) => false,
     );
   }
 

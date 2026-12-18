@@ -1,22 +1,8 @@
-from fastapi import FastAPI
+import sys
+from pathlib import Path
 
-app = FastAPI(
-    title="AthletiQ API",
-    description="Backend for the AthletiQ Athletic Performance Improvement Platform",
-    version="1.0.0",
-)
+_BACKEND_DIR = str(Path(__file__).resolve().parent)
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
 
-
-@app.get("/")
-def read_root():
-    """Return a welcome message confirming the API is running."""
-    return {
-        "message": "Welcome to AthletiQ Backend!",
-        "status": "Running successfully",
-    }
-
-
-@app.get("/health")
-def health_check():
-    """Return the health status of the backend service."""
-    return {"status": "healthy"}
+from app.main import app, create_app  # noqa: E402,F401

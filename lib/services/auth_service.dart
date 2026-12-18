@@ -95,6 +95,13 @@ class AuthService {
   /// Returns the current authenticated user's email, if available.
   String? get currentUserEmail => _auth.currentUser?.email;
 
+  /// Returns the current authenticated user's Firebase ID token, if signed in.
+  Future<String?> getIdToken({bool forceRefresh = false}) async {
+    final user = _auth.currentUser;
+    if (user == null) return null;
+    return user.getIdToken(forceRefresh);
+  }
+
   /// Sends a password reset link to [email].
   Future<void> sendPasswordResetEmail(String email) {
     return _auth.sendPasswordResetEmail(email: email.trim());

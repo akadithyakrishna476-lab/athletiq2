@@ -1,8 +1,10 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../models/athlete_registration.dart';
 import '../services/auth_service.dart';
 import '../services/firestore_service.dart';
+import '../services/registration_service.dart';
 import '../theme/app_colors.dart';
 import 'login_screen.dart';
 
@@ -12,10 +14,12 @@ class RegisterScreen extends StatefulWidget {
     super.key,
     this.authService,
     this.firestoreService,
+    this.registrationService,
   });
 
   final AuthService? authService;
   final FirestoreService? firestoreService;
+  final RegistrationService? registrationService;
 
   @override
   State<RegisterScreen> createState() => _RegisterScreenState();
@@ -25,6 +29,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
   final _formKey = GlobalKey<FormState>();
   final _fullNameController = TextEditingController();
   final _emailController = TextEditingController();
+  final _dobController = TextEditingController();
   final _passwordController = TextEditingController();
   final _confirmPasswordController = TextEditingController();
 
@@ -32,16 +37,17 @@ class _RegisterScreenState extends State<RegisterScreen> {
   late final FirestoreService _firestoreService =
       widget.firestoreService ?? FirestoreService();
 
+  DateTime? _selectedDob;
+  String? _selectedGender;
   bool _obscurePassword = true;
   bool _obscureConfirmPassword = true;
   bool _isLoading = false;
   String? _errorMessage;
 
-  // Tracks a Firebase Auth account that succeeded before Firestore failed,
-  // so retrying saves the profile without creating a duplicate Auth account.
+  // Tracks a Firebase Auth account that succeeded before backend profile creation
+  // failed, so retrying saves the profile without creating a duplicate Auth user.
   String? _pendingProfileUid;
-  String? _pendingProfileName;
-  String? _pendingProfileEmail;
+  AthleteRegistrationRequest? _pendingRequest;
 
   static final RegExp _emailRegex = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
 
@@ -49,9 +55,55 @@ class _RegisterScreenState extends State<RegisterScreen> {
   void dispose() {
     _fullNameController.dispose();
     _emailController.dispose();
+    _dobController.dispose();
     _passwordController.dispose();
     _confirmPasswordController.dispose();
     super.dispose();
+  }
+
+  Future<void> _pickDateOfBirth() async {
+    if (_isLoading || _pendingProfileUid != null) return;
+    FocusScope.of(context).unfocus();
+
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final defaultInitial = DateTime(now.year - 20, now.month, now.day);
+    final initialDate = _selectedDob != null && !_selectedDob!.isAfter(today)
+        ? _selectedDob!
+        : defaultInitial;
+
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initialDate,
+      firstDate: DateTime(1920, 1, 1),
+      lastDate: today,
+      helpText: 'SELECT DATE OF BIRTH',
+      builder: (dialogContext, child) {
+        return Theme(
+          data: Theme.of(dialogContext).copyWith(
+            colorScheme: const ColorScheme.dark(
+              primary: AppColors.electricBlue,
+              onPrimary: AppColors.white,
+              surface: AppColors.cardNavy,
+              onSurface: AppColors.white,
+            ),
+            dialogTheme: const DialogThemeData(
+              backgroundColor: AppColors.cardNavy,
+            ),
+          ),
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
+    );
+
+    if (picked != null && mounted) {
+      final normalized = DateTime(picked.year, picked.month, picked.day);
+      setState(() {
+        _selectedDob = normalized;
+        _dobController.text =
+            AthleteRegistrationRequest.formatDisplayDate(normalized);
+      });
+    }
   }
 
   Future<void> _handleRegister() async {
@@ -66,6 +118,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
       return;
     }
 
+    final dob = _selectedDob;
+    if (dob == null) {
+      return;
+    }
+
     FocusScope.of(context).unfocus();
     setState(() {
       _isLoading = true;
@@ -75,6 +132,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
     final fullName = _fullNameController.text.trim();
     final email = _emailController.text.trim();
     final password = _passwordController.text;
+    final request = AthleteRegistrationRequest(
+      fullName: fullName,
+      email: email,
+      dateOfBirth: dob,
+      gender: _selectedGender,
+    );
 
     String? createdUid;
     try {
@@ -102,16 +165,14 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
     await _saveProfileAndFinish(
       uid: createdUid,
-      fullName: fullName,
-      email: email,
+      request: request,
     );
   }
 
   Future<void> _retrySavingPendingProfile() async {
     final uid = _pendingProfileUid;
-    final fullName = _pendingProfileName ?? _fullNameController.text.trim();
-    final email = _pendingProfileEmail ?? _emailController.text.trim();
-    if (uid == null) return;
+    final request = _pendingRequest;
+    if (uid == null || request == null) return;
 
     FocusScope.of(context).unfocus();
     setState(() {
@@ -121,71 +182,83 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
     await _saveProfileAndFinish(
       uid: uid,
-      fullName: fullName,
-      email: email,
+      request: request,
     );
   }
 
   Future<void> _saveProfileAndFinish({
     required String uid,
-    required String fullName,
-    required String email,
+    required AthleteRegistrationRequest request,
   }) async {
+    late final AthleteRegistrationResponse profileResponse;
     try {
-      await _firestoreService.createAthleteProfile(
+      final canonicalEmail =
+          (_authService.currentUserEmail?.trim().isNotEmpty == true)
+              ? _authService.currentUserEmail!.trim()
+              : request.email.trim();
+
+      profileResponse = await _firestoreService.registerAthleteProfile(
         uid: uid,
-        fullName: fullName,
-        email: email,
+        fullName: request.fullName,
+        email: canonicalEmail,
+        dateOfBirth: request.dateOfBirth,
+        gender: request.gender,
       );
     } on FirebaseException catch (e) {
+      debugPrint('Firestore profile save failed [${e.code}]: ${e.message}');
       if (!mounted) return;
       setState(() {
         _isLoading = false;
         _pendingProfileUid = uid;
-        _pendingProfileName = fullName;
-        _pendingProfileEmail = email;
+        _pendingRequest = request;
         _errorMessage =
-            'Your account was created, but saving your athlete profile failed (${e.message ?? e.code}). Please tap Retry Saving Profile.';
+            'Your account was created, but saving your athlete profile failed: ${_mapFirestoreException(e)} Please tap Retry Saving Profile.';
       });
       return;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('Unexpected profile save error: $e');
       if (!mounted) return;
       setState(() {
         _isLoading = false;
         _pendingProfileUid = uid;
-        _pendingProfileName = fullName;
-        _pendingProfileEmail = email;
+        _pendingRequest = request;
         _errorMessage =
             'Your account was created, but saving your athlete profile failed. Please check your connection and tap Retry Saving Profile.';
       });
       return;
     }
 
-    // Sign out after registration so the user logs in cleanly on LoginScreen.
     try {
       await _authService.signOut();
     } catch (_) {
-      // Non-fatal: proceed to LoginScreen even if sign-out fails.
+      // Non-fatal: user will still be directed to LoginScreen.
     }
 
     if (!mounted) return;
     setState(() {
       _isLoading = false;
       _pendingProfileUid = null;
-      _pendingProfileName = null;
-      _pendingProfileEmail = null;
+      _pendingRequest = null;
     });
 
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
-        const SnackBar(
-          content: Text('Registration successful! Please log in.'),
+        SnackBar(
+          content: Text('${profileResponse.message}. Please log in.'),
           backgroundColor: AppColors.electricBlue,
         ),
       );
 
-    _navigateToLogin();
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute<void>(
+        builder: (_) => LoginScreen(
+          authService: _authService,
+          firestoreService: _firestoreService,
+        ),
+      ),
+      (_) => false,
+    );
   }
 
   void _navigateToLogin() {
@@ -196,9 +269,32 @@ class _RegisterScreenState extends State<RegisterScreen> {
     } else {
       navigator.pushReplacement(
         MaterialPageRoute<void>(
-          builder: (_) => const LoginScreen(),
+          builder: (_) => LoginScreen(
+            authService: widget.authService,
+            firestoreService: widget.firestoreService,
+          ),
         ),
       );
+    }
+  }
+
+  String _mapFirestoreException(FirebaseException e) {
+    switch (e.code) {
+      case 'permission-denied':
+        return 'Firestore permission denied. Please ensure you are signed in.';
+      case 'unavailable':
+      case 'network-request-failed':
+        return 'Network unavailable. Please check your internet connection.';
+      case 'unauthenticated':
+        return 'Authentication session expired. Please try again.';
+      case 'already-exists':
+        return e.message ?? 'Profile already exists for this account.';
+      default:
+        final message = e.message?.trim();
+        if (message != null && message.isNotEmpty) {
+          return message;
+        }
+        return 'Unable to save profile to Firestore.';
     }
   }
 
@@ -209,7 +305,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       case 'invalid-email':
         return 'Please enter a valid email address.';
       case 'weak-password':
-        return 'Password is too weak. Please use at least 8 characters.';
+        return 'Password is too weak. Please use at least 6 characters.';
       case 'network-request-failed':
         return 'Network error. Please check your internet connection and try again.';
       case 'operation-not-allowed':
@@ -226,7 +322,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
   }
 
   InputDecoration _buildInputDecoration({
-    required String label,
     required String hint,
     required IconData prefixIcon,
     Widget? suffixIcon,
@@ -234,9 +329,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
     final borderRadius = BorderRadius.circular(14);
 
     return InputDecoration(
-      labelText: label,
       hintText: hint,
-      labelStyle: const TextStyle(color: AppColors.mutedWhite),
       hintStyle: const TextStyle(color: AppColors.hintWhite),
       filled: true,
       fillColor: AppColors.inputFill,
@@ -266,6 +359,27 @@ class _RegisterScreenState extends State<RegisterScreen> {
         borderSide: const BorderSide(color: AppColors.errorRed, width: 1.8),
       ),
       errorStyle: const TextStyle(color: AppColors.errorRed),
+    );
+  }
+
+  Widget _buildFieldBlock({
+    required String label,
+    required Widget field,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(
+            color: AppColors.mutedWhite,
+            fontSize: 13.5,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(height: 8),
+        field,
+      ],
     );
   }
 
@@ -382,14 +496,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
             letterSpacing: 0.5,
           ),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 6),
         const Text(
-          'Train Smarter. Perform Better.',
+          'Create your athlete profile to unlock anthropometric and fitness tracking.',
           textAlign: TextAlign.center,
           style: TextStyle(
             color: AppColors.mutedWhite,
             fontSize: 14,
             fontWeight: FontWeight.w500,
+            height: 1.4,
           ),
         ),
       ],
@@ -421,153 +536,213 @@ class _RegisterScreenState extends State<RegisterScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
-              'Athlete Registration',
-              style: TextStyle(
-                color: AppColors.white,
-                fontSize: 21,
-                fontWeight: FontWeight.bold,
+            _buildFieldBlock(
+              label: 'Full Name',
+              field: TextFormField(
+                controller: _fullNameController,
+                enabled: fieldsEnabled,
+                textCapitalization: TextCapitalization.words,
+                textInputAction: TextInputAction.next,
+                style: const TextStyle(color: AppColors.white),
+                cursorColor: AppColors.electricBlueBright,
+                decoration: _buildInputDecoration(
+                  hint: 'Enter your full name',
+                  prefixIcon: Icons.person_outline_rounded,
+                ),
+                validator: (value) {
+                  final name = value?.trim() ?? '';
+                  if (name.isEmpty) {
+                    return 'Please enter your full name';
+                  }
+                  return null;
+                },
               ),
-            ),
-            const SizedBox(height: 4),
-            const Text(
-              'Create your account to start tracking performance',
-              style: TextStyle(
-                color: AppColors.mutedWhite,
-                fontSize: 13.5,
-              ),
-            ),
-            const SizedBox(height: 20),
-            TextFormField(
-              controller: _fullNameController,
-              enabled: fieldsEnabled,
-              textCapitalization: TextCapitalization.words,
-              textInputAction: TextInputAction.next,
-              style: const TextStyle(color: AppColors.white),
-              cursorColor: AppColors.electricBlueBright,
-              decoration: _buildInputDecoration(
-                label: 'Full Name',
-                hint: 'Enter your full name',
-                prefixIcon: Icons.person_outline_rounded,
-              ),
-              validator: (value) {
-                final name = value?.trim() ?? '';
-                if (name.isEmpty) {
-                  return 'Please enter your full name';
-                }
-                if (name.length < 2) {
-                  return 'Full name must be at least 2 characters';
-                }
-                return null;
-              },
             ),
             const SizedBox(height: 16),
-            TextFormField(
-              controller: _emailController,
-              enabled: fieldsEnabled,
-              keyboardType: TextInputType.emailAddress,
-              textInputAction: TextInputAction.next,
-              style: const TextStyle(color: AppColors.white),
-              cursorColor: AppColors.electricBlueBright,
-              decoration: _buildInputDecoration(
-                label: 'Email Address',
-                hint: 'you@example.com',
-                prefixIcon: Icons.email_outlined,
+            _buildFieldBlock(
+              label: 'Email Address',
+              field: TextFormField(
+                controller: _emailController,
+                enabled: fieldsEnabled,
+                keyboardType: TextInputType.emailAddress,
+                textInputAction: TextInputAction.next,
+                style: const TextStyle(color: AppColors.white),
+                cursorColor: AppColors.electricBlueBright,
+                decoration: _buildInputDecoration(
+                  hint: 'Enter your email address',
+                  prefixIcon: Icons.email_outlined,
+                ),
+                validator: (value) {
+                  final email = value?.trim() ?? '';
+                  if (email.isEmpty) {
+                    return 'Please enter your email address';
+                  }
+                  if (!_emailRegex.hasMatch(email)) {
+                    return 'Please enter a valid email address';
+                  }
+                  return null;
+                },
               ),
-              validator: (value) {
-                final email = value?.trim() ?? '';
-                if (email.isEmpty) {
-                  return 'Please enter your email address';
-                }
-                if (!_emailRegex.hasMatch(email)) {
-                  return 'Please enter a valid email address';
-                }
-                return null;
-              },
             ),
             const SizedBox(height: 16),
-            TextFormField(
-              controller: _passwordController,
-              enabled: fieldsEnabled,
-              obscureText: _obscurePassword,
-              textInputAction: TextInputAction.next,
-              style: const TextStyle(color: AppColors.white),
-              cursorColor: AppColors.electricBlueBright,
-              decoration: _buildInputDecoration(
-                label: 'Password',
-                hint: 'At least 8 characters',
-                prefixIcon: Icons.lock_outline_rounded,
-                suffixIcon: IconButton(
-                  tooltip: _obscurePassword ? 'Show password' : 'Hide password',
-                  onPressed: _isLoading
-                      ? null
-                      : () {
-                          setState(() {
-                            _obscurePassword = !_obscurePassword;
-                          });
-                        },
-                  icon: Icon(
-                    _obscurePassword
-                        ? Icons.visibility_outlined
-                        : Icons.visibility_off_outlined,
-                    color: AppColors.mutedWhite,
+            _buildFieldBlock(
+              label: 'Date of Birth',
+              field: TextFormField(
+                controller: _dobController,
+                enabled: fieldsEnabled,
+                readOnly: true,
+                showCursor: false,
+                onTap: fieldsEnabled ? _pickDateOfBirth : null,
+                style: const TextStyle(color: AppColors.white),
+                decoration: _buildInputDecoration(
+                  hint: 'DD/MM/YYYY',
+                  prefixIcon: Icons.calendar_today_outlined,
+                  suffixIcon: IconButton(
+                    tooltip: 'Select date of birth',
+                    onPressed: fieldsEnabled ? _pickDateOfBirth : null,
+                    icon: const Icon(
+                      Icons.date_range_outlined,
+                      color: AppColors.mutedWhite,
+                    ),
                   ),
                 ),
+                validator: (_) {
+                  final dob = _selectedDob;
+                  if (dob == null) {
+                    return 'Please select your date of birth';
+                  }
+                  final now = DateTime.now();
+                  final today = DateTime(now.year, now.month, now.day);
+                  if (dob.isAfter(today)) {
+                    return 'Date of birth cannot be in the future';
+                  }
+                  return null;
+                },
               ),
-              validator: (value) {
-                final password = value ?? '';
-                if (password.isEmpty) {
-                  return 'Please enter a password';
-                }
-                if (password.length < 8) {
-                  return 'Password must be at least 8 characters';
-                }
-                return null;
-              },
             ),
             const SizedBox(height: 16),
-            TextFormField(
-              controller: _confirmPasswordController,
-              enabled: fieldsEnabled,
-              obscureText: _obscureConfirmPassword,
-              textInputAction: TextInputAction.done,
-              onFieldSubmitted: (_) => _handleRegister(),
-              style: const TextStyle(color: AppColors.white),
-              cursorColor: AppColors.electricBlueBright,
-              decoration: _buildInputDecoration(
-                label: 'Confirm Password',
-                hint: 'Re-enter your password',
-                prefixIcon: Icons.lock_outline_rounded,
-                suffixIcon: IconButton(
-                  tooltip: _obscureConfirmPassword
-                      ? 'Show password'
-                      : 'Hide password',
-                  onPressed: _isLoading
-                      ? null
-                      : () {
-                          setState(() {
-                            _obscureConfirmPassword =
-                                !_obscureConfirmPassword;
-                          });
-                        },
-                  icon: Icon(
-                    _obscureConfirmPassword
-                        ? Icons.visibility_outlined
-                        : Icons.visibility_off_outlined,
-                    color: AppColors.mutedWhite,
+            _buildFieldBlock(
+              label: 'Gender (Optional)',
+              field: DropdownButtonFormField<String>(
+                initialValue: _selectedGender,
+                isExpanded: true,
+                dropdownColor: AppColors.cardNavy,
+                iconEnabledColor: AppColors.mutedWhite,
+                iconDisabledColor: AppColors.hintWhite,
+                style: const TextStyle(color: AppColors.white, fontSize: 16),
+                hint: const Text(
+                  'Select gender',
+                  style: TextStyle(color: AppColors.hintWhite),
+                ),
+                decoration: _buildInputDecoration(
+                  hint: 'Select gender',
+                  prefixIcon: Icons.wc_rounded,
+                ),
+                items: AthleteRegistrationRequest.allowedGenders
+                    .map(
+                      (gender) => DropdownMenuItem<String>(
+                        value: gender,
+                        child: Text(gender),
+                      ),
+                    )
+                    .toList(),
+                onChanged: fieldsEnabled
+                    ? (value) {
+                        setState(() {
+                          _selectedGender = value;
+                        });
+                      }
+                    : null,
+              ),
+            ),
+            const SizedBox(height: 16),
+            _buildFieldBlock(
+              label: 'Password',
+              field: TextFormField(
+                controller: _passwordController,
+                enabled: fieldsEnabled,
+                obscureText: _obscurePassword,
+                textInputAction: TextInputAction.next,
+                style: const TextStyle(color: AppColors.white),
+                cursorColor: AppColors.electricBlueBright,
+                decoration: _buildInputDecoration(
+                  hint: 'Minimum 6 characters',
+                  prefixIcon: Icons.lock_outline_rounded,
+                  suffixIcon: IconButton(
+                    tooltip:
+                        _obscurePassword ? 'Show password' : 'Hide password',
+                    onPressed: _isLoading
+                        ? null
+                        : () {
+                            setState(() {
+                              _obscurePassword = !_obscurePassword;
+                            });
+                          },
+                    icon: Icon(
+                      _obscurePassword
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                      color: AppColors.mutedWhite,
+                    ),
                   ),
                 ),
+                validator: (value) {
+                  final password = value ?? '';
+                  if (password.isEmpty) {
+                    return 'Please enter a password';
+                  }
+                  if (password.length < 6) {
+                    return 'Password must be at least 6 characters';
+                  }
+                  return null;
+                },
               ),
-              validator: (value) {
-                final confirmPassword = value ?? '';
-                if (confirmPassword.isEmpty) {
-                  return 'Please confirm your password';
-                }
-                if (confirmPassword != _passwordController.text) {
-                  return 'Passwords do not match';
-                }
-                return null;
-              },
+            ),
+            const SizedBox(height: 16),
+            _buildFieldBlock(
+              label: 'Confirm Password',
+              field: TextFormField(
+                controller: _confirmPasswordController,
+                enabled: fieldsEnabled,
+                obscureText: _obscureConfirmPassword,
+                textInputAction: TextInputAction.done,
+                onFieldSubmitted: (_) => _handleRegister(),
+                style: const TextStyle(color: AppColors.white),
+                cursorColor: AppColors.electricBlueBright,
+                decoration: _buildInputDecoration(
+                  hint: 'Re-enter your password',
+                  prefixIcon: Icons.shield_outlined,
+                  suffixIcon: IconButton(
+                    tooltip: _obscureConfirmPassword
+                        ? 'Show password'
+                        : 'Hide password',
+                    onPressed: _isLoading
+                        ? null
+                        : () {
+                            setState(() {
+                              _obscureConfirmPassword =
+                                  !_obscureConfirmPassword;
+                            });
+                          },
+                    icon: Icon(
+                      _obscureConfirmPassword
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                      color: AppColors.mutedWhite,
+                    ),
+                  ),
+                ),
+                validator: (value) {
+                  final confirmPassword = value ?? '';
+                  if (confirmPassword.isEmpty) {
+                    return 'Please confirm your password';
+                  }
+                  if (confirmPassword != _passwordController.text) {
+                    return 'Passwords do not match';
+                  }
+                  return null;
+                },
+              ),
             ),
             if (_errorMessage != null) ...[
               const SizedBox(height: 16),
@@ -643,13 +818,25 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           ),
                         ],
                       )
-                    : Text(
-                        hasPendingProfile ? 'Retry Saving Profile' : 'Register',
-                        style: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.4,
-                        ),
+                    : Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Icon(
+                            Icons.check_circle_outline_rounded,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            hasPendingProfile
+                                ? 'Retry Saving Profile'
+                                : 'Create Account',
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.4,
+                            ),
+                          ),
+                        ],
                       ),
               ),
             ),

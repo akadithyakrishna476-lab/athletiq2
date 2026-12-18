@@ -1,0 +1,1 @@
+"""AthletiQ FastAPI backend package."""
